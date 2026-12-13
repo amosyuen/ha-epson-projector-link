@@ -67,5 +67,5 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry):
         projector = hass.data[DOMAIN].pop(config_entry.entry_id)
         # Close the connection, otherwise its listen task keeps running after a
         # reload and passes every projector event to the removed entity.
-        projector.close()
+        await projector.async_close()
     return unloaded

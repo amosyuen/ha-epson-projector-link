@@ -226,12 +226,14 @@ class EpsonProjectorMediaPlayer(MediaPlayerEntity, RestoreEntity):
         self._scan_interval_power = scan_interval_power
         self._scan_interval_properties = scan_interval_properties
         self._unsub_power_retry = None
+        self._removed = False
 
         projector.set_callback(self._callback)
 
     async def async_added_to_hass(self):
         """Run when entity about to be added."""
         await super().async_added_to_hass()
+        self._removed = False
 
         # Start polling only once the entity is added, and let Home Assistant
         # cancel the timers when the entity is removed (e.g. on reload).
@@ -269,6 +271,7 @@ class EpsonProjectorMediaPlayer(MediaPlayerEntity, RestoreEntity):
 
     async def async_will_remove_from_hass(self):
         """Cancel a pending power retry when the entity is removed."""
+        self._removed = True
         self._cancel_power_retry()
         await super().async_will_remove_from_hass()
 
@@ -291,9 +294,10 @@ class EpsonProjectorMediaPlayer(MediaPlayerEntity, RestoreEntity):
             return self._attr_state
         except asyncio.TimeoutError:
             self._cancel_power_retry()
-            self._unsub_power_retry = async_call_later(
-                self.hass, POWER_TIMEOUT_RETRY_INTERVAL, self._async_power_retry
-            )
+            if not self._removed:
+                self._unsub_power_retry = async_call_later(
+                    self.hass, POWER_TIMEOUT_RETRY_INTERVAL, self._async_power_retry
+                )
         except Exception as err:
             _LOGGER.debug("async_get_power: Error getting power error=%s", err)
             self._attr_available = False
@@ -301,6 +305,8 @@ class EpsonProjectorMediaPlayer(MediaPlayerEntity, RestoreEntity):
 
     async def _async_power_retry(self, now):
         self._unsub_power_retry = None
+        if self._removed:
+            return
         await self._async_get_power_callback()
 
     def _cancel_power_retry(self):
@@ -321,9 +327,7 @@ class EpsonProjectorMediaPlayer(MediaPlayerEntity, RestoreEntity):
 
         if self._attr_state == STATE_ON:
             for prop in self._poll_properties:
-                # Avoid double pulling the source list
-                if prop != PROPERTY_SOURCE:
-                    self.hass.async_create_task(self.async_try_get_property(prop))
+                self.hass.async_create_task(self.async_try_get_property(prop))
 
     async def async_try_get_property(self, prop):
         try:
