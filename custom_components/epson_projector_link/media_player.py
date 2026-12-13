@@ -292,7 +292,14 @@ class EpsonProjectorMediaPlayer(MediaPlayerEntity, RestoreEntity):
         try:
             self._attr_state = await self._projector.get_property(PROPERTY_POWER)
             return self._attr_state
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, OSError) as err:
+            # The projector is unreachable, e.g. it has no mains power. Do not
+            # raise, otherwise Home Assistant does not add the entity on setup.
+            _LOGGER.debug("async_get_power: Projector unreachable error=%s", err)
+            was_available = self._attr_available
+            self._attr_available = False
+            if was_available and not self._removed:
+                self._update_ha()
             self._cancel_power_retry()
             if not self._removed:
                 self._unsub_power_retry = async_call_later(
