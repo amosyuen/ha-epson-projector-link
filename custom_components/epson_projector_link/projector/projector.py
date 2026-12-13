@@ -104,6 +104,7 @@ class Projector:
         self._host = host
         self._port = port
         self._is_open = False
+        self._closed = False
         self._has_errors = False
         self._serial = None
         self._callback = None
@@ -111,6 +112,7 @@ class Projector:
         self._power_on_off_future = None
         self._request_queue = deque()
         self._tasks = set()
+        self._connect_lock = asyncio.Lock()
 
         self._reader = None
         self._writer = None
@@ -118,17 +120,20 @@ class Projector:
     def set_callback(self, callback):
         self._callback = callback
 
-    async def connect(self):
-        """Async init to open connection with projector."""
-        _LOGGER.debug("connect")
+    async def _open_connection(self):
+        """Open TCP connection and perform ESCVP.net handshake."""
         response = None
         try:
             with async_timeout.timeout(TIMEOUT_CONNECT):
                 reader, writer = await asyncio.open_connection(
                     host=self._host, port=self._port
                 )
-                writer.write(ESCVPNET_CONNECT_COMMAND.encode())
-                response = await reader.read(16)
+                try:
+                    writer.write(ESCVPNET_CONNECT_COMMAND.encode())
+                    response = await reader.read(16)
+                except BaseException:
+                    writer.close()
+                    raise
         except asyncio.TimeoutError:
             _LOGGER.exception("connect: Opening connection timed out")
             raise
@@ -136,46 +141,114 @@ class Projector:
             _LOGGER.exception("connect: Connection refused")
             raise
 
-        _LOGGER.debug(
-            "connect: response=%s bytes=%s len=%d",
-            response.decode().encode("unicode_escape"),
-            binascii.hexlify(response),
-            len(response),
-        )
-        if len(response) < 16 or response[0:10].decode() != ESCVPNETNAME:
-            raise Exception("Unsupported connect response format.")
+        try:
+            _LOGGER.debug(
+                "connect: response=%s bytes=%s len=%d",
+                response.decode().encode("unicode_escape"),
+                binascii.hexlify(response),
+                len(response),
+            )
+            if len(response) < 16 or response[0:10].decode() != ESCVPNETNAME:
+                raise Exception("Unsupported connect response format.")
 
-        # message format https://support.atlona.com/hc/en-us/articles/360048888054-IP-Control-of-Epson-Projectors
-        # byte 10 is the version
-        # byte 11 is the type (TYPE_CONNECT)
-        # bytes 12 and 13 are the seq no of the message
-        status_code = response[14]
-        status = STATUS_CODE_MAP.get(status_code, status_code)
-        header_count = response[15]
-        _LOGGER.debug(
-            "connect: status=%s, header_count=%d",
-            status,
-            header_count,
-        )
-        if status_code != STATUS_OK:
-            raise Exception(f"Connect response returned error status={status}")
+            # message format https://support.atlona.com/hc/en-us/articles/360048888054-IP-Control-of-Epson-Projectors
+            # byte 10 is the version
+            # byte 11 is the type (TYPE_CONNECT)
+            # bytes 12 and 13 are the seq no of the message
+            status_code = response[14]
+            status = STATUS_CODE_MAP.get(status_code, status_code)
+            header_count = response[15]
+            _LOGGER.debug(
+                "connect: status=%s, header_count=%d",
+                status,
+                header_count,
+            )
+            if status_code != STATUS_OK:
+                raise Exception(f"Connect response returned error status={status}")
+        except BaseException:
+            writer.close()
+            raise
+
+        return reader, writer
+
+    async def connect(self):
+        """Async init to open connection with projector."""
+        if self._closed:
+            raise ConnectionError("Projector is closed")
+
+        _LOGGER.debug("connect")
+        connect_task = self._create_task(self._open_connection())
+        try:
+            reader, writer = await connect_task
+        except asyncio.CancelledError:
+            if not connect_task.done():
+                connect_task.cancel()
+                try:
+                    await connect_task
+                except BaseException:
+                    pass
+            elif not connect_task.cancelled() and connect_task.exception() is None:
+                _, writer = connect_task.result()
+                writer.close()
+            if self._closed:
+                raise ConnectionError("Projector is closed") from None
+            raise
+
+        if self._closed:
+            writer.close()
+            raise ConnectionError("Projector is closed")
 
         self._is_open = True
         self._reader = reader
         self._writer = writer
-        self._create_task(self._listen())
+        self._create_task(self._listen(reader))
         _LOGGER.info("connect: Connection opened")
         return
 
-    def close(self):
-        if self._is_open:
-            # Must set _is_open to false before closing to prevent re-connect try in _listen()
-            self._is_open = False
-            self._writer.close()
+    def _close(self):
+        """Enter permanent shutdown state and cancel active connection work."""
+        # Must set _closed and _is_open before closing to prevent re-connect
+        # attempts in _listen() or late handshakes from publishing a connection.
+        self._closed = True
+        self._is_open = False
+        self._callback = None
 
-            for request in self._request_queue:
+        if self._writer is not None:
+            self._writer.close()
+            self._writer = None
+        self._reader = None
+
+        for request in self._request_queue:
+            if not request.future.done():
                 request.future.cancel("Connection closed")
-            self._request_queue.clear()
+        self._request_queue.clear()
+
+        if (
+            self._power_on_off_future is not None
+            and not self._power_on_off_future.done()
+        ):
+            self._power_on_off_future.cancel("Connection closed")
+        self._power_on_off_future = None
+
+        try:
+            current_task = asyncio.current_task()
+        except RuntimeError:
+            current_task = None
+
+        tasks = [task for task in self._tasks if task is not current_task]
+        for task in tasks:
+            task.cancel()
+        return tasks
+
+    def close(self):
+        """Close the projector connection permanently."""
+        self._close()
+
+    async def async_close(self):
+        """Close the projector connection permanently and await pending tasks."""
+        tasks = self._close()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def get_property(self, prop):
         """Get property state from device."""
@@ -201,8 +274,13 @@ class Projector:
         """Send TCP request."""
         _LOGGER.debug('_send_request: command="%s"', request.command)
 
-        if self._is_open is False:
-            await self.connect()
+        if self._closed:
+            raise ConnectionError("Projector is closed")
+
+        await self._ensure_connected()
+
+        if self._closed:
+            raise ConnectionError("Projector is closed")
 
         for r in self._request_queue:
             if r.command == request.command:
@@ -253,6 +331,8 @@ class Projector:
                     pass
 
         try:
+            if self._closed or self._writer is None:
+                raise ConnectionError("Projector is closed")
             is_power_request = request.command.startswith(PROPERTY_POWER + " ")
             if is_power_request:
                 self._power_on_off_future = request.future
@@ -278,12 +358,12 @@ class Projector:
             if request in self._request_queue:
                 self._request_queue.remove(request)
 
-    async def _listen(self):
+    async def _listen(self, reader):
         _LOGGER.debug("_listen: Listening to connection")
 
-        while self._is_open:
+        while self._is_open and self._reader is reader:
             try:
-                response_bytes = await self._reader.readuntil(b":")
+                response_bytes = await reader.readuntil(b":")
             except Exception:
                 break
             if len(response_bytes) == 0:
@@ -330,10 +410,36 @@ class Projector:
         _LOGGER.info("_listen: Connection ended")
 
         # Try to-reopen connection, if it was not an explicit close.
-        # Explicit close will set _is_open to False.
-        if self._is_open:
+        # Explicit close will set _closed to True and _is_open to False. Only
+        # the listener of the current connection re-opens it, so that two
+        # listeners do not keep replacing each other's connection.
+        if self._is_open and self._reader is reader and not self._closed:
             self._is_open = False
-            self._create_task(self.connect())
+            if self._writer is not None:
+                self._writer.close()
+                self._writer = None
+            self._reader = None
+            self._create_task(self._reconnect())
+
+    async def _ensure_connected(self):
+        # Requests can arrive while there is no connection. Open only one, the
+        # projector accepts a single connection at a time.
+        async with self._connect_lock:
+            if self._closed:
+                raise ConnectionError("Projector is closed")
+            if not self._is_open:
+                await self.connect()
+
+    async def _reconnect(self):
+        # Runs as a background task, so handle errors here. The projector is
+        # often unreachable (e.g. no mains power) and the next request will
+        # try to connect again.
+        if self._closed:
+            return
+        try:
+            await self._ensure_connected()
+        except Exception as err:
+            _LOGGER.debug("_reconnect: Failed to re-open connection error=%s", err)
 
     def _handle_ack(self):
         request = self._pop_request()
@@ -460,7 +566,7 @@ class Projector:
                 if self._has_errors:
                     self._has_errors = False
                     self._update_property(PROPERTY_ERR, None)
-        if self._callback:
+        if self._callback and not self._closed:
             self._create_task(self._create_callback_task(self._callback, prop, value))
 
     # Callback may not be async, so should wrap it in async function
@@ -473,6 +579,7 @@ class Projector:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def _pop_request(self):
         if len(self._request_queue) > 0:
