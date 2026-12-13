@@ -1,5 +1,8 @@
 # Espon Projector Link
 
+> [!IMPORTANT]
+> **Maintenance Mode & Looking for Maintainers:** This integration is currently in maintenance mode because I no longer own an Epson projector and cannot test changes against physical hardware. Pull requests are still welcome, and I am looking for new maintainers—if you are interested in taking over or co-maintaining this repository, please open an issue.
+
 [![GitHub Release][releases-shield]][releases]
 [![GitHub Activity][commits-shield]][commits]
 [![License][license-shield]](LICENSE)
