@@ -3,8 +3,11 @@
   "name": "Epson projector link integration development",
   "image": "python:3.14.0-trixie",
   // When upgrading, also upgrade .github/workflows/tests.yaml python version
-  "postStartCommand": "git config --global --add safe.directory ${containerWorkspaceFolder}",
+  "postStartCommand": "git config --system --add safe.directory ${containerWorkspaceFolder}",
   "postAttachCommand": ".devcontainer/setup.sh",
+  "mounts": [
+    "source=${localEnv:USERPROFILE}/.gitconfig,target=/root/.gitconfig,type=bind,readonly"
+  ],
   "forwardPorts": [8123],
   "portsAttributes": {
     "8123": {
