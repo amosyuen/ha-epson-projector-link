@@ -3,5 +3,5 @@ colorlog==6.12.0
 flake8==7.5.0
 homeassistant==2026.12.1
 isort==9.0.2
-pip>=26.3,<26.4
+pip>=26.3.1,<26.4
 pre-commit==4.7.0
