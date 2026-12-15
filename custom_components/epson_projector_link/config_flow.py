@@ -6,10 +6,14 @@ import logging
 from homeassistant import config_entries
 from homeassistant.const import CONF_HOST
 from homeassistant.const import CONF_NAME
+from homeassistant.const import CONF_PASSWORD
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.const import STATE_ON
 from homeassistant.core import callback
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.selector import TextSelector
+from homeassistant.helpers.selector import TextSelectorConfig
+from homeassistant.helpers.selector import TextSelectorType
 import voluptuous as vol
 
 from . import create_projector
@@ -19,6 +23,7 @@ from .const import DEFAULT_POWER_SCAN_INTERVAL
 from .const import DEFAULT_PROPERTIES_SCAN_INTERVAL
 from .const import DOMAIN
 from .const import PROPERTY_TO_ATTRIBUTE_NAME_MAP
+from .projector.auth import AuthenticationError
 from .projector.const import PROPERTY_POWER
 from .projector.const import PROPERTY_SERIAL_NUMBER
 from .projector.exceptions import ProjectorErrorResponse
@@ -50,6 +55,9 @@ def _create_options_schema(user_input, is_config):
 
     schema.update(
         {
+            vol.Optional(CONF_PASSWORD): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            ),
             vol.Optional(
                 CONF_SCAN_INTERVAL,
                 default=user_input.get(CONF_SCAN_INTERVAL, DEFAULT_POWER_SCAN_INTERVAL),
@@ -65,12 +73,16 @@ def _create_options_schema(user_input, is_config):
             ): cv.multi_select(PROPERTY_SELECT_OPTIONS),
         }
     )
+    if not is_config:
+        schema[vol.Optional("clear_password", default=False)] = bool
     return vol.Schema(schema)
 
 
 async def _async_get_property(projector, property, errors={}):
     try:
         return await projector.get_property(property)
+    except AuthenticationError:
+        errors["base"] = "invalid_auth"
     except ProjectorErrorResponse as e:
         attribute_name = PROPERTY_TO_ATTRIBUTE_NAME_MAP[property]
         if attribute_name:
@@ -113,26 +125,37 @@ class EpsonProjectorLinkFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle the initial step."""
         errors = {}
         if user_input is not None:
-            projector = create_projector(user_input)
+            try:
+                projector = create_projector(user_input)
+            except ValueError:
+                return self.async_show_form(
+                    step_id="user",
+                    data_schema=_create_options_schema(user_input, True),
+                    errors={CONF_PASSWORD: "invalid_password"},
+                )
 
-            # Abort if existing project with same serial number
-            serial_no = await _async_get_property(
-                projector, PROPERTY_SERIAL_NUMBER, errors
-            )
-            if len(errors) == 0:
-                await self.async_set_unique_id(serial_no)
-                self._abort_if_unique_id_configured()
-
+            try:
+                # Abort if existing project with same serial number
+                serial_no = await _async_get_property(
+                    projector, PROPERTY_SERIAL_NUMBER, errors
+                )
                 if len(errors) == 0:
-                    # Validate additional properties
-                    await _async_validate_additional_properties(
-                        projector, user_input.get(CONF_POLL_PROPERTIES), errors
-                    )
+                    await self.async_set_unique_id(serial_no)
+                    self._abort_if_unique_id_configured()
 
                     if len(errors) == 0:
-                        return self.async_create_entry(
-                            title=user_input.pop(CONF_NAME), data=user_input
+                        # Validate additional properties
+                        await _async_validate_additional_properties(
+                            projector, user_input.get(CONF_POLL_PROPERTIES, []), errors
                         )
+
+                        if len(errors) == 0:
+                            return self.async_create_entry(
+                                title=user_input.pop(CONF_NAME), data=user_input
+                            )
+
+            finally:
+                await projector.async_close()
 
         return self.async_show_form(
             step_id="user",
@@ -158,19 +181,35 @@ class EpsonProjectorLinkOptionsFlowHandler(config_entries.OptionsFlow):
         """Manage Options."""
         errors = {}
         if user_input is not None:
-            self._data.update(user_input)
-
-            # Validate additional properties
-            old_properties = self._original_data.get(CONF_POLL_PROPERTIES)
-            new_properties = self._data.get(CONF_POLL_PROPERTIES)
-            if new_properties != old_properties:
-                projector = create_projector(self._data)
-                await _async_validate_additional_properties(
-                    projector, user_input.get(CONF_POLL_PROPERTIES), errors
-                )
-
-            if len(errors) == 0:
-                return self.async_create_entry(title="", data=self._data)
+            candidate = {**self._original_data, **user_input}
+            if not user_input.get(CONF_PASSWORD):
+                candidate[CONF_PASSWORD] = self._original_data.get(CONF_PASSWORD, "")
+            if user_input.get("clear_password"):
+                candidate.pop(CONF_PASSWORD, None)
+            candidate.pop("clear_password", None)
+            try:
+                projector = create_projector(candidate)
+            except ValueError:
+                errors[CONF_PASSWORD] = "invalid_password"
+            else:
+                try:
+                    if candidate.get(CONF_PASSWORD) != self._original_data.get(
+                        CONF_PASSWORD
+                    ):
+                        await _async_get_property(
+                            projector, PROPERTY_SERIAL_NUMBER, errors
+                        )
+                    properties = candidate.get(CONF_POLL_PROPERTIES, [])
+                    if not errors and properties != self._original_data.get(
+                        CONF_POLL_PROPERTIES
+                    ):
+                        await _async_validate_additional_properties(
+                            projector, properties, errors
+                        )
+                finally:
+                    await projector.async_close()
+                if not errors:
+                    return self.async_create_entry(title="", data=candidate)
 
         return self.async_show_form(
             step_id="init",
