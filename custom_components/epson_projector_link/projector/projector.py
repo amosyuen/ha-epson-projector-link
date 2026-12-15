@@ -6,13 +6,13 @@ from collections import deque
 import inspect
 import logging
 
-import async_timeout
 from homeassistant.const import STATE_UNKNOWN
 
+from .auth import AuthenticationError
+from .auth import connect_packet
 from .const import AUTO_IRIS_MODE_CODE_MAP
 from .const import COLOR_MODE_CODE_MAP
 from .const import ESCVPNETNAME
-from .const import ESCVPNET_CONNECT_COMMAND
 from .const import IMEVENT
 from .const import IMEVENT_ALARM_BIT_MAP
 from .const import IMEVENT_STATUS_CODE_ABNORMAL
@@ -96,13 +96,14 @@ class Projector:
     Epson Projector Home Cinema that connects using a TCP socket.
     """
 
-    def __init__(self, host, port=TCP_PORT):
+    def __init__(self, host, port=TCP_PORT, *, password=""):
         """
         :param str host:            IP address of Projector
         :param int port:            Port to connect to
         """
         self._host = host
         self._port = port
+        self._connect_packet = connect_packet(password)
         self._is_open = False
         self._closed = False
         self._has_errors = False
@@ -112,6 +113,7 @@ class Projector:
         self._power_on_off_future = None
         self._request_queue = deque()
         self._tasks = set()
+        self._resume_at = 0.0
         self._connect_lock = asyncio.Lock()
 
         self._reader = None
@@ -124,13 +126,14 @@ class Projector:
         """Open TCP connection and perform ESCVP.net handshake."""
         response = None
         try:
-            with async_timeout.timeout(TIMEOUT_CONNECT):
+            async with asyncio.timeout(TIMEOUT_CONNECT):
                 reader, writer = await asyncio.open_connection(
                     host=self._host, port=self._port
                 )
                 try:
-                    writer.write(ESCVPNET_CONNECT_COMMAND.encode())
-                    response = await reader.read(16)
+                    writer.write(self._connect_packet)
+                    await writer.drain()
+                    response = await reader.readexactly(16)
                 except BaseException:
                     writer.close()
                     raise
@@ -142,12 +145,6 @@ class Projector:
             raise
 
         try:
-            _LOGGER.debug(
-                "connect: response=%s bytes=%s len=%d",
-                response.decode().encode("unicode_escape"),
-                binascii.hexlify(response),
-                len(response),
-            )
             if len(response) < 16 or response[0:10].decode() != ESCVPNETNAME:
                 raise Exception("Unsupported connect response format.")
 
@@ -163,6 +160,8 @@ class Projector:
                 status,
                 header_count,
             )
+            if status_code in (0x41, 0x43):
+                raise AuthenticationError("Check the Epson Monitor password")
             if status_code != STATUS_OK:
                 raise Exception(f"Connect response returned error status={status}")
         except BaseException:
@@ -204,6 +203,14 @@ class Projector:
         self._create_task(self._listen(reader))
         _LOGGER.info("connect: Connection opened")
         return
+
+    def _drop_session(self, writer):
+        """Retire only this transport. The next request opens a fresh session."""
+        if writer is not None and writer is self._writer:
+            self._is_open = False
+            self._reader = None
+            self._writer = None
+            writer.close()
 
     def _close(self):
         """Enter permanent shutdown state and cancel active connection work."""
@@ -315,7 +322,7 @@ class Projector:
                         '_send_request: command="%s" waiting for power state change future',
                         request.command,
                     )
-                    with async_timeout.timeout(TIMEOUT_POWER_ON_OFF):
+                    async with asyncio.timeout(TIMEOUT_POWER_ON_OFF):
                         await self._power_on_off_future
                 except asyncio.TimeoutError as err:
                     _LOGGER.warning(
@@ -330,8 +337,9 @@ class Projector:
                 except Exception:
                     pass
 
+        writer = self._writer
         try:
-            if self._closed or self._writer is None:
+            if self._closed or writer is None:
                 raise ConnectionError("Projector is closed")
             is_power_request = request.command.startswith(PROPERTY_POWER + " ")
             if is_power_request:
@@ -340,11 +348,19 @@ class Projector:
                 '_send_request: command="%s" sending request',
                 request.command,
             )
-            with async_timeout.timeout(
+            async with asyncio.timeout(
                 TIMEOUT_POWER_ON_OFF if is_power_request else TIMEOUT_REQUEST
             ):
-                self._writer.write(f"{request.command}\r".encode())
-                return await request.future
+                writer.write(f"{request.command}\r".encode())
+                result = await request.future
+                if request.command == f"{PROPERTY_POWER} {OFF}":
+                    # LS11000W can stop responding if a session spans standby.
+                    self._resume_at = asyncio.get_running_loop().time() + 10
+                    self._drop_session(writer)
+                return result
+        except (TimeoutError, OSError):
+            self._drop_session(writer)
+            raise
         except Exception as err:
             _LOGGER.exception(
                 '_send_request: command="%s" error=%s',
@@ -428,6 +444,9 @@ class Projector:
             if self._closed:
                 raise ConnectionError("Projector is closed")
             if not self._is_open:
+                delay = self._resume_at - asyncio.get_running_loop().time()
+                if delay > 0:
+                    await asyncio.sleep(delay)
                 await self.connect()
 
     async def _reconnect(self):

@@ -14,8 +14,8 @@
   },
   "config": {
     "error": {
-      "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
-      "cannot_find_projector": "Unable to find the projector. Make sure the projector is turned on or has network enabled in standby mode.",
+      "cannot_connect": "Failed to connect",
+      "cannot_find_projector": "Projector did not respond.",
       "projector_off": "Projector is off. Please turn it on.",
       "property_error_auto_iris_mode": "Property \"Auto Iris Mode\" is not supported or projector is off.",
       "property_error_brightness": "Property \"Brightness\" is not supported or projector is off.",
@@ -25,7 +25,9 @@
       "property_error_is_volume_muted": "Property \"Is Volume Muted\" is not supported or projector is off.",
       "property_error_power_consumption_mode": "Property \"Power Consumption Mode\" is not supported or projector is off.",
       "property_error_source": "Property \"Source\" is not supported or projector is off.",
-      "property_error_volume": "Property \"Volume\" is not supported or projector is off."
+      "property_error_volume": "Property \"Volume\" is not supported or projector is off.",
+      "invalid_auth": "Check the projector Monitor password.",
+      "invalid_password": "Use up to 16 printable ASCII characters."
     },
     "step": {
       "user": {
@@ -35,7 +37,8 @@
           "name": "[%key:common::config_flow::data::name%]",
           "scan_interval": "Scan interval in seconds for power state",
           "poll_properties": "Additional properties to poll",
-          "poll_properties_scan_interval": "Scan interval in seconds for additional properties"
+          "poll_properties_scan_interval": "Scan interval in seconds for additional properties",
+          "password": "Monitor password (optional, sent in plain text over LAN)"
         }
       }
     }
@@ -50,7 +53,11 @@
       "property_error_is_volume_muted": "Property \"Is Volume Muted\" is not supported or projector is off.",
       "property_error_power_consumption_mode": "Property \"Power Consumption Mode\" is not supported or projector is off.",
       "property_error_source": "Property \"Source\" is not supported or projector is off.",
-      "property_error_volume": "Property \"Volume\" is not supported or projector is off."
+      "property_error_volume": "Property \"Volume\" is not supported or projector is off.",
+      "invalid_auth": "Check the projector Monitor password.",
+      "invalid_password": "Use up to 16 printable ASCII characters.",
+      "cannot_connect": "Failed to connect",
+      "cannot_find_projector": "Projector did not respond."
     },
     "step": {
       "init": {
@@ -58,7 +65,9 @@
         "data": {
           "scan_interval": "Scan interval in seconds for power state",
           "poll_properties": "Additional properties to poll",
-          "poll_properties_scan_interval": "Scan interval in seconds for additional properties"
+          "poll_properties_scan_interval": "Scan interval in seconds for additional properties",
+          "password": "Monitor password (optional, sent in plain text over LAN) — leave blank to keep",
+          "clear_password": "Remove stored Monitor password"
         }
       }
     }

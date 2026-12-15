@@ -104,6 +104,19 @@ If you want to get push notifications for power state, you must set projector "S
 
 Only power state, warnings, and alerts are pushed. All other properties are polled.
 
+### Monitor password
+
+If your projector requires authentication, enter its **Monitor password** during
+setup. Leave the field blank for projectors that accept connections without a
+password. The Web Control password can be different.
+
+To change the password, open **Configure** for the integration. A blank field
+keeps the saved password. Select **Remove stored Monitor password** to clear it.
+
+ESC/VP.net 1.0 sends this password in plain text. Use a trusted network and a
+dedicated password of up to 16 printable ASCII characters. Home Assistant stores
+the password in the integration configuration, so protect your backups.
+
 ### Setup
 
 ## Tested Devices

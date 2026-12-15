@@ -6,6 +6,7 @@ import logging
 from homeassistant.components.media_player import DOMAIN as MEDIA_PLAYER_PLATFORM
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
+from homeassistant.const import CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
@@ -19,6 +20,7 @@ _LOGGER = logging.getLogger(__name__)
 def create_projector(data):
     return Projector(
         host=data[CONF_HOST],
+        password=data.get(CONF_PASSWORD, ""),
     )
 
 

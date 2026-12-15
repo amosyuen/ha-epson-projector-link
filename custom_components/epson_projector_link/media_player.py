@@ -13,6 +13,7 @@ from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_platform
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.event import async_call_later
@@ -439,9 +440,13 @@ class EpsonProjectorMediaPlayer(MediaPlayerEntity, RestoreEntity):
         )
 
     async def select_color_mode(self, color_mode):
-        await self._projector.set_property(
-            PROPERTY_COLOR_MODE, COLOR_MODE_CODE_INVERTED_MAP[color_mode]
-        )
+        code = COLOR_MODE_CODE_INVERTED_MAP[color_mode]
+        for _ in range(3):
+            await self._projector.set_property(PROPERTY_COLOR_MODE, code)
+            await asyncio.sleep(1)
+            if await self._projector.get_property(PROPERTY_COLOR_MODE) == color_mode:
+                return
+        raise HomeAssistantError(f"Projector did not confirm color mode {color_mode}")
 
     async def select_power_consumption_mode(self, power_consumption_mode):
         await self._projector.set_property(
